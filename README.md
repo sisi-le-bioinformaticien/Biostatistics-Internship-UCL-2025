@@ -26,4 +26,4 @@ Likely pipelines cover data wrangling, statistical analysis, and comparison visu
 
 ## Report
 
-See ´Rapport.pdf´ for full report !!
+See ´Rapport.pdf´ for full report in english !

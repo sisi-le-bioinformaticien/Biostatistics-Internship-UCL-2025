@@ -1,0 +1,1158 @@
+---
+title: "Task 1 (Genus+species) - Stage Simon"
+format: html
+editor: visual
+---
+
+## Introduction
+
+This report describes the comparison of metagenomics datasets generated using two different sequencing techniques: **16S rRNA sequencing** and **shotgun metagenome sequencing**. The goal is to identify similarities and differences between the two datasets, particularly in terms of shared microbial species and common samples, and to assess their overall similarity using various computational and visualization methods. This analysis is part of a clinical trial on probiotics aimed at better understanding the vaginal microbiome and its relationship to women's vaginal health.
+
+In this report, we focus on comparing these two sequencing methods to determine which is the most suitable for studying microbial communities in the context of this clinical trial. Specifically, we aim to identify the strengths and limitations of 16S rRNA and shotgun metagenomic sequencing by analyzing their ability to detect microbial species and characterize the composition and diversity of the vaginal microbiota. We also explore potential biases inherent to each sequencing technique. This analysis will help to identify any experimental issues or inconsistencies that may have occurred during the sequencing process, ensuring the reliability of the results.
+
+Finally, by comparing the richness and diversity indices (such as Shannon entropy), as well as beta diversity measures (e.g., Bray-Curtis and Jaccard distances), we aim to provide a comprehensive evaluation of both techniques in terms of their ability to accurately represent the microbial communities present in the samples. This will guide the selection of the most appropriate sequencing method for future studies on the vaginal microbiome, with the goal of improving our understanding of its role in women's health and the efficacy probiotic treatments.
+
+## Data sets
+
+The block of code below initializes the required libraries used in the upcoming genomic analysis. Installation of the following packages may be required before importing the libraries.
+
+```{r eval=TRUE, message=FALSE, warning = FALSE}
+# Loading required libraries
+
+library(VennDiagram)
+library(phyloseq)
+library(ggplot2)
+library(gridExtra)
+library(pheatmap)
+library(vegan)
+library(patchwork)
+library(microViz)
+library(dplyr)
+library(tidyr)
+library(tidyverse)
+```
+
+We then proceed to import the data of interest. We have two main files we want to compare. The first one, called `phyloseq_object_20231214.Rds` contains a phyloseq data stucture that is composed of a count file, a taxonomic table and sample data information. This data correspond to the 16s rRNA sequencing technique. The second file contains the count values for the whole meta genome sequencing technique and is stored in a csv format. This file is called: `freshlactinv_virgo2_metagenomic_taxa.csv`. We start by extracting the required data from the files. Then we convert the samples id's of both data sets so they correspond to each other. At the end of this section, we have successfully extracted the data from both files. Our first dataset, **df_16s**, represents the abundance table of our phyloseq object, where each row corresponds to a 16S rRNA sequence, which is composed of polynucleotide sequences identifying specific microbial species and genera. Each column represents a different sample. This data is in the form of absolute counts. On the other hand, the shotgun metagenomic data, which has been extracted into a **df_shotgun** table, is in relative abundance format. In this table, each row represents a microorganism species, and the columns correspond to the samples in our study. We make some basic modifications on the sample_ID's to be sure they match in both experiments.
+
+### Data visualization and preparation
+
+```{r eval=TRUE, message=FALSE, warning = FALSE}
+# Loading data into the R environment
+
+physeq_obj <- readRDS('./data/phyloseq_object_20231214.Rds')
+#physeq_obj <- readRDS('../../01 Data/16S rRNA/phyloseq_object_20231214.Rds')
+
+dfOTU <- as.data.frame(otu_table(physeq_obj))
+dftax <- as.data.frame(tax_table(physeq_obj))
+dfsample <- as.data.frame(sample_data(physeq_obj))
+
+# formatting of sample IDs to match the format of the shotgun data
+new_row_names <- rownames(dfOTU) # sample IDs
+converted_ids <- gsub("\\.", "_", sub("\\.rcbc.*", "", new_row_names))
+rownames(dfOTU) <- converted_ids
+df_16s = t(dfOTU) # columns as samples
+
+df_shotgun <- read.csv('./data/freshlactinv_virgo2_metagenomic_taxa.csv')
+#df_shotgun <- read.csv('../../01 Data/WGMG VIRGO2/freshlactinv_virgo2_metagenomic_taxa.csv')
+
+new_virgo_names <- colnames(df_shotgun)
+colnames(df_shotgun) <- gsub("^X", "", colnames(df_shotgun))
+dim(df_shotgun)
+dim(df_16s)
+```
+
+**16S rRNA Sequencing** This technique targets the 16S ribosomal RNA gene, a highly conserved region in bacterial DNA, allowing for the identification and classification of bacteria within a sample. The method amplifies this gene region through PCR, making it cost-effective and efficient for analyzing microbial diversity. However, it lacks the resolution to detect specific functional genes and may miss rare taxa due to its targeted approach (https://files.eric.ed.gov/fulltext/EJ1233571.pdf)
+
+**Shotgun Metagenomic Sequencing** Shotgun metagenomics sequences all genetic material present in a sample. This method provides a extended view of the microbial community, and may also include bacteria, archaea, fungi, viruses or human DNA. Although it’s more resource-intensive than 16S sequencing, it is valuable for understanding microbial functionality and interactions. (https://pmc.ncbi.nlm.nih.gov/articles/PMC9652401/)
+
+Here we have our main datasets ready to be analysed: The **df_shotgun** dataframe has 722 rows and 222 columns that represent taxa and sample_ID respectively, while the **df_16s** dataframe has 2120 row and 210 cols representing 16S sequences and samples. Those numbers suggest we will have to exclude some samples and/or taxa to ensure comparability of the abundances in further analysis. We proceed to filter samples to remove the ones without any count from both dataframes we convert our 16s rRNA count data to have relative abundance using this formula :
+
+$$ x_{\text{relative}, i,j} = \frac{x_{\text{absolute}, i,j}}{\sum_{i=1}^{n} x_{\text{absolute}, i,j}} $$
+
+where i is the column index (sample),j is the row index (feature or taxon) and n is the total number of rows (samples) in the data frame.
+
+The resulting dataframes represent both relative abundance for each technique and have now 2074 and 208 dimension for 16s-rRNA seq and still 722 and 222 for shotgun data.
+
+```{r eval=TRUE, message=FALSE, warning = FALSE}
+# Remove empty rows and column (all zeros) 
+df_shotgun_numeric <- df_shotgun[, sapply(df_shotgun, is.numeric)]  
+rownames(df_shotgun_numeric) <-  df_shotgun$Taxa
+df_16s_numeric <- df_16s[rowSums(df_16s != 0) > 0, ]
+df_16s_numeric <- df_16s_numeric[, colSums(df_16s_numeric != 0) > 0]
+df_shotgun_numeric <- df_shotgun_numeric[rowSums(df_shotgun_numeric != 0) > 0, ]
+df_shotgun_numeric <- df_shotgun_numeric[, colSums(df_shotgun_numeric != 0) > 0]
+
+# Compute relative abundance for each sample in 16s (columns sum to 1)
+df_16s_rel_abund <- sweep(df_16s_numeric, 2, colSums(df_16s_numeric), "/")
+# df_16s_rel_abund[is.na(df_16s_rel_abund)] <- 0
+
+df_16s <- as.data.frame(df_16s_rel_abund)
+
+dim(df_16s)
+dim(df_shotgun)
+
+```
+
+### Compare 16sRNA and whole metagenome results for common samples
+
+In this section, we assess the overlap between the **sample IDs** from the 16S rRNA sequencing data set and the whole metagenome sequencing data set. Matching sample IDs across both data sets is crucial for conducting meaningful comparisons in the downstream analysis.
+
+The results of this assessment show that **92.7% of the samples** are common between the two data sets, corresponding to a total of **208 matched samples**. Only **16 samples** were excluded due to unmatched sample IDs.
+
+To visualize the overlap and differences, we generated a **Venn diagram** that clearly illustrates the proportion of shared and unique samples between the two data sets. We also plot the relative abundance for each category.
+
+```{r eval=TRUE, warning = FALSE, fig.cap="The diagram shows that **92.8% of the samples** are common between the two data sets, corresponding to a total of **207 matched samples**. Only **16 samples** were excluded due to unmatched sample IDs, ensuring a high level of compatibility between the data sets for further comparative analysis.."}
+
+# Task 1.1 - Compare 16sRNA and whole metagenome results for common samples 
+
+
+v1 <- colnames(df_16s)  
+v2 <- colnames(df_shotgun) 
+
+common_ids <- intersect(v1, v2)
+only_in_v1 <- setdiff(v1, v2)
+only_in_v2 <- setdiff(v2, v1)
+# 
+# total_abundance <- sum(df_16s) + sum(df_shotgun_numeric)
+# 
+# rel_abund_common <- (sum(df_16s[, colnames(df_16s) %in% common_ids]) + 
+#                        sum(df_shotgun_numeric[, colnames(df_shotgun_numeric) %in% common_ids])) / total_abundance * 100
+# rel_abund_only_in_v1 <- sum(df_16s[, colnames(df_16s) %in% only_in_v1]) / total_abundance * 100
+# rel_abund_only_in_v2 <- sum(df_shotgun_numeric[, colnames(df_shotgun_numeric) %in% only_in_v2]) / total_abundance * 100
+# 
+# 
+# venn.plot <- venn.diagram(
+#   x = list("16S" = v1, "Shotgun" = v2),
+#   filename = NULL,
+#   output = FALSE,
+#   main = "comparaison of 16sRNA and whole metagenome sample id's",
+#   fill = c("#E69F00", "#56B4E9"), 
+#   alpha = 0.5,  
+#   lty = "solid",  
+#   lwd = 2, 
+#   col = "black",  
+#   cex = 2,  
+#   fontface = "bold", 
+#   fontsize = 4,
+#   label.col = c("black", "black", "black"),
+#   cat.cex = 1,  
+#   cat.col = c("#E69F00", "#56B4E9"), 
+#   cat.pos = c(20, -20), 
+#   cat.dist = c(0.05, 0.05),  
+#   print.mode = c("percent", "raw"),  
+#   scaled = FALSE  
+# )
+# grid.draw(venn.plot)
+# grid.text(paste0("Common abundance: ", round(rel_abund_common, 2), "%"), x = 0.5, y = 0.55, gp = gpar(fontsize = 12, fontface = "bold"))
+# grid.text(paste0("Shotgun abundance: ", round(rel_abund_only_in_v2, 2), "%"), x = 0.2, y = 0.2, gp = gpar(fontsize = 12, fontface = "bold"))
+# grid.text(paste0("16s abundance: ", round(rel_abund_only_in_v1, 2), "%"), x = 0.8, y = 0.2, gp = gpar(fontsize = 12, fontface = "bold"))
+
+```
+
+> Add a simple sentence stating how many common samples are left.
+
+### Sequencing data visualization with Microviz (PCA)
+
+In this section we use the **microviz** package to visualize our data and generate a few visualization to better understand phyloseq counting data. The PCA plot visualizes the variation in microbial communities across **210 samples** and **171 taxa (Genus_species)**, with points colored by `visit_label`, representing different time points or conditions.
+
+#### 16sRNA-seq data visualisation (PCA)
+
+```{r eval=TRUE, warning = FALSE, fig.cap="PCA graph for 16sRNA-seq data. The first two principal components (PC1: 36.6%, PC2: 24.1%) capture a significant portion of the variation, with the arrows indicating a bigger contribute to this variation. Ellipses represent clustering for each condition. We clearly see here that Lactobacillus crispatus and iners are the most expicative taxas in our data."}
+
+# 16s rRNA sequenceing data visualisation with Microviz (PCA)
+
+pseq_ord_pca <- physeq_obj %>%
+  tax_transform(rank = "Genus_Species", trans = "identity") %>%  
+  ord_calc(method = "PCA")
+pca_plot <- pseq_ord_pca %>%
+  ord_plot(
+    axes = c(1, 2),   
+    colour = "visit_label", 
+    fill = "visit_label", 
+    shape = "circle",                    
+    alpha = 0.7,                         
+    size = 2,                            
+    plot_taxa = 1:10,                     
+    tax_vec_length = 0.625,              
+    tax_lab_style = tax_lab_style(        
+      max_angle = 90,                    
+      aspect_ratio = 1,                   
+      size=3,
+      alpha=0.7
+    ),
+    auto_caption = 8                     
+  )
+customised_pca_plot <- pca_plot +
+  stat_ellipse(aes(linetype = visit_label, colour = visit_label), linewidth = 0.3) +  
+  scale_colour_brewer(palette = "Set1") +     
+  theme(legend.position = "bottom") +         
+  coord_fixed(ratio = 1, clip = "off")       
+
+print(customised_pca_plot)
+```
+
+#### Shotgun metagenome data visualisation (PCA)
+
+```{r eval=TRUE, warning = FALSE, fig.cap="PCA graph for shotgun metagenomic data. The first two principal components (PC1: 46%, PC2: 29.2%) capture a significant portion of the variation, with the arrows indicating a bigger contribute to this variation. Ellipses represent clustering for each condition. We clearly see here that Lactobacillus crispatus and iners are the most expicative taxas in our data."}
+
+# shotgun metagenomic data visualisation with Microviz (PCA)
+
+#  Compute a dictionary to align the sample data in both experiments  
+dfsample <- as.data.frame(sample_data(physeq_obj))
+sample_ids <- new_row_names  
+visit_labels <- dfsample$visit_label  
+control_labels <- dfsample$TRT01P
+
+make_indevidual_id <- function(id) {
+  parts <- strsplit(id, "_")[[1]]  
+  without_last <- parts[1:(length(parts) - 1)]  
+  paste0(without_last, collapse = "")  
+}
+
+visit_control_mapping_df <- data.frame(
+  Sample_ID = sample_ids,
+  Visit_Label = visit_labels[match(sample_ids, rownames(dfsample))],
+  Control = control_labels[match(sample_ids, rownames(dfsample))],
+  stringsAsFactors = FALSE
+)
+ids <- visit_control_mapping_df$Sample_ID
+converted_ids <- gsub("\\.", "_", sub("\\.rcbc.*", "", ids))
+visit_control_mapping_df$Sample_ID <- converted_ids
+visit_control_mapping_df$IndividualID <- sapply(visit_control_mapping_df$Sample_ID, make_indevidual_id)
+cat("Compute a dictionary to align the sample data")
+head(visit_control_mapping_df)
+
+sample_ids <- colnames(df_shotgun_numeric)
+
+filtered_metadata <- visit_control_mapping_df[visit_control_mapping_df$Sample_ID %in% sample_ids, ]
+rownames(filtered_metadata) <- filtered_metadata$Sample_ID
+
+sample_data_shotgun <- sample_data(filtered_metadata)
+
+otu_table_shotgun <- otu_table(as.matrix(df_shotgun_numeric), taxa_are_rows = TRUE)
+
+physeq_shotgun <- phyloseq(otu_table_shotgun, sample_data_shotgun)
+
+
+pseq_ord_pca <- physeq_shotgun %>%
+  ord_calc(method = "PCA")
+pca_plot <- pseq_ord_pca %>%
+  ord_plot(
+    axes = c(1, 2),   
+    colour = "Visit_Label",  
+    fill = "Visit_Label",   
+    shape = "circle",                    
+    alpha = 0.7,                         
+    size = 2,  
+    plot_taxa = 1:10,                     
+    tax_vec_length = 0.625, 
+    tax_lab_style = tax_lab_style(        
+      max_angle = 90,                    
+      aspect_ratio = 1,                   
+      size = 3,
+      alpha = 0.7
+    ),
+    auto_caption = 8                     
+  )
+
+customised_pca_plot <- pca_plot +
+  stat_ellipse(aes(linetype = Visit_Label, colour = Visit_Label), linewidth = 0.3) +  
+  scale_colour_brewer(palette = "Set1") +     
+  theme(legend.position = "bottom") +         
+  coord_fixed(ratio = 1, clip = "off")       
+
+print(customised_pca_plot)
+
+```
+
+## Methods
+
+At this point we have 2 different datasets,on for each technique, where the sample and taxa do not match between datasets, making a direct comparaison not suitable. Therefore we build a harmonization procedure to keep only samples and taxa that are common to both techniques. The first step in our procedure is to convert the sequences from 16s used as identifiers into common genus_species names to match the shotgun taxa labels. We do not always have the correct correspondence between specific species because the taxa table from the 16S rRNA phylosec object was not complete. To solve this issue we harmonize at a higher level using only the genus information when we miss the species. The final step in this procedure is to aggregate the 16s data so that our data only has one row per specific taxa. At this step we manually modify some taxa where a different nomenclature was used in both techniques (for example: Gardnerella in the shotgun data is refered as Bifidobacterium_vaginalis in the 16S). The shotgun data labels were already in the correct format and were not modified.
+
+Once we've done the transformations of the 16s data, we filter both datasets to keep only the subset of common samples and taxa. Our final output dataframes `df_16s` and `df_shotgun` are filtered to have only the same row and columns leading to a same dimension matrix where both represent relative abundance data for bacteria detected in both techniques. The taxa are ordered in alphabetical order and samples in a numerical one.
+
+To keep the record of the taxa names that are used in each technique and to find out which micro-organism were excluded in our final data, we computed a **translation dictionary** that keeps the correspondence between labels from both datasets.
+
+The main objective of this report is to assess the quality of both techniques, compare the pros and cons, and then select the best technique according to specific metrics. These metrics are qualitative and quantitative metrics and should serve as an indication for a definitive selection of the superior technique in the context of detecting vaginal microbiotic communities and their relation to women’s health. The selected metrics are the following:
+
+-   **Resolution and taxonomic precision** : ability of each technique to differentiate between microbial taxa at different levels, such as genus, species, or strain. This is essential for detecting small community changes relevant to vaginal health.
+
+-   **Cost and resources** : financial, computational and temporal demands of each technique.
+
+-   **Alpha diversity** : measures the richness and evenness within a single sample, reflecting the variety of microbial taxa present. This is typically measured using richness or Shannon entropy.
+
+$$ Richness_i = \sum_{j} x_{ij} \ where \
+\begin{cases}
+    x_{ij}=1 \ if \ abundance>0\\
+    x_{ij}=0,            \text{otherwise}
+\end{cases}
+$$ $$ Shannon_i = \sum_{x_i}  -Σpi * ln(p_i)$$ where $p_i$ is the proportion of species i across all samples.
+
+-   **Beta diversity** : measures correlations and differences in microbial communities across samples. This was measured using the Pearson and Spearman correlations but also using the Jaccard and the Bray-Curtis distances.
+
+$$D_{Jaccard}(A_i, B_i) = 1 - \frac{|A_i \cap B_i|}{|A_i \cup B_i|}$$ where $A_i$ and $B_i$ are subsets of present taxa from both techniques A and B for each sample i
+
+$$ D_{Bray-Curtis}(A_i, B_i) = \frac{\sum |A_i - B_i|}{\sum (A_i + B_i)} $$
+
+-   **Community Composition** : proportion of various microbial taxa within the samples, which can provide insights into dominant taxa and their potential influence on vaginal health
+
+-   **Accuracy** : reliability of each technique in detecting and quantifying microbial taxa. This is harder to evaluate because we have no "true" labels to compare our results to.
+
+### Building translation dictionaries
+
+To ensure robust comparability between 16S rRNA and shotgun metagenomic data, we aimed to standardize the taxonomic identifiers across both datasets. This was done through a multi-step process that included constructing taxonomic dictionaries, adjusting sequence and species naming conventions. **STEP 1**: a taxonomic dictionary was constructed from the 16S rRNA taxonomic table (dftax) using sequence, genus, and species data. For each unique sequence, a corresponding genus_species name was created. **STEP 2**: some special adjustments where made to refine some taxa (for example Bifidobacterium vaginalis was re-labeled to Gardnerella, Atopobium to Fannyhessea). **STEP 3**: creates a comprehensive taxonomic dictionary that includes: i) Taxa_labels for taxa, accounting for any adjustments made in prior steps. ii) Presence indicators to know if each taxon is present in both datasets, only in the 16S data, or only in the shotgun data. This dictionary provides a reference for comparing the two datasets. **STEP 4**: we rewrite the 16s and shotgun dataframes labels to correspond to our naming convention. If genus or species information is ambiguous, the genus name alone is retained.
+
+-- \> TODO isoler les yeast (Candida) et recalculate abundance relatives
+
+```{r eval=TRUE, message=FALSE, warning = FALSE,fig.alt="Sample characteristics dictionary"}
+# Compute a dictionary to align the species names and polynucleotide sequences in 16S rRNA
+
+seq_list <- rownames(dftax) 
+species_list <- dftax$Species  
+genus_list <- dftax$Genus  
+sequence_mapping_df <- data.frame(
+  Sequence = seq_list, 
+  Species = species_list, 
+  Genus = genus_list, 
+  stringsAsFactors = FALSE
+)
+head(sequence_mapping_df)
+
+# Convert sequence to genus_species name
+genus_species_list <- list()
+for (seq in rownames(df_16s)) {
+  species <- sequence_mapping_df[sequence_mapping_df$Sequence == seq, "Species"]
+  genus <- sequence_mapping_df[sequence_mapping_df$Sequence == seq, "Genus"]
+  if (genus == 'Atopobium'){
+    new_rowname <-'Fannyhessea_vaginae'
+  }
+  else if (genus == 'Escherichia/Shigella'){
+    new_rowname <-'Escherichia'
+  }
+  else if (genus == "Bifidobacterium" && species == "vaginalis") {
+    new_rowname <- "Gardnerella"  
+  }
+  else if (grepl("Genus|Family|Class", species)) {
+    new_rowname <- gsub(" ", "_", genus)
+  } else {
+    new_rowname <- paste(gsub(" ", "_", genus), gsub(" ", "_", species), sep = "_")
+  }
+  genus_species_list <- c(genus_species_list, new_rowname)
+}
+df_16s <- df_16s %>%
+  mutate(rownames = unlist(genus_species_list))
+df_16s <- aggregate(. ~ rownames, data = df_16s, FUN = sum)
+
+shotgun_adjusted_names <- list()
+
+for (taxa in df_shotgun$Taxa) {
+  if (taxa %in% df_16s$rownames) {
+    new_rowname <- taxa
+  } else {
+    new_rowname <- strsplit(taxa, "_")[[1]][1]
+  }
+  shotgun_adjusted_names <- c(shotgun_adjusted_names, new_rowname)
+}
+
+
+
+# Compute mapping a dictionary to compare the species from both techniques
+sixteenS_labels <- df_16s$rownames
+sixteenS_sequences <- rownames(df_16s)
+shotgun_labels <- df_shotgun$Taxa
+shotgun_sequences <- shotgun_labels
+common_taxa <- intersect(sixteenS_labels, shotgun_labels)
+sixteenS_only <- setdiff(sixteenS_labels, shotgun_labels)
+shotgun_only <- setdiff(shotgun_labels, sixteenS_labels)
+all_taxa <- unique(c(sixteenS_labels, shotgun_labels))  
+
+taxonomic_dictionary <- data.frame(
+  Taxa_label = all_taxa,
+  SixteenS_Sequence = NA, 
+  Shotgun_Sequence = NA,  
+  Presence = NA,  
+  stringsAsFactors = FALSE
+)
+
+for (taxa in all_taxa) {
+  if (taxa %in% sixteenS_labels) {
+    taxonomic_dictionary$SixteenS_Sequence[taxonomic_dictionary$Taxa_label == taxa] <- taxa
+  }
+  if (taxa %in% shotgun_labels) {
+    taxonomic_dictionary$Shotgun_Sequence[taxonomic_dictionary$Taxa_label == taxa] <- taxa
+  }
+  
+  if (taxa %in% common_taxa) {
+    taxonomic_dictionary$Presence[taxonomic_dictionary$Taxa_label == taxa] <- "Both_present" 
+  } else if (taxa %in% sixteenS_only) {
+    taxonomic_dictionary$Presence[taxonomic_dictionary$Taxa_label == taxa] <- "16s_Only" 
+  } else if (taxa %in% shotgun_only) {
+    taxonomic_dictionary$Presence[taxonomic_dictionary$Taxa_label == taxa] <- "Shotgun_Only"  
+  }
+}
+
+
+taxonomic_dictionary$Taxa_label <- ifelse(
+  taxonomic_dictionary$Presence == "Both_present",
+  taxonomic_dictionary$Taxa_label,  # Keep genus_species if present in both
+  sub("_.*", "", taxonomic_dictionary$Taxa_label)  # Keep genus only if exclusive
+)
+
+head(taxonomic_dictionary)
+
+#write.csv2(taxonomic_dictionary, "taxonomic_dictionary3.csv", row.names = TRUE, sep = ";")
+
+#MODIFICATION DES DATAFRAMES (TODO -> do this in results ?)
+df_16s <- df_16s %>%
+  mutate(rownames = taxonomic_dictionary$Taxa_label[match(df_16s$rownames, taxonomic_dictionary$Taxa_label)]) %>%
+  aggregate(. ~ rownames, data = ., FUN = sum)
+
+df_shotgun <- df_shotgun %>%
+  mutate(Taxa = unlist(shotgun_adjusted_names))
+df_shotgun <- aggregate(. ~ Taxa, data = df_shotgun, FUN = sum)
+
+df_shotgun<- df_shotgun %>%
+  mutate(Taxa = taxonomic_dictionary$Taxa_label[match(df_shotgun$Taxa, taxonomic_dictionary$Taxa_label)]) %>%
+  aggregate(. ~ Taxa, data = ., FUN = sum)
+
+
+```
+
+## Results
+
+### Compare 16sRNA and whole metagenome results for common bacterial presence/absence
+
+In this section, we compare the **bacterial presence/absence** between the 16S rRNA sequencing and whole metagenome sequencing data sets. This analysis aims to identify which bacterial taxa are common across both techniques and to quantify the degree of overlap. Understanding the shared bacterial taxa provides valuable insights into the consistency between the two sequencing methods, particularly in terms of microbial detection at the genus level.
+
+```{r eval=TRUE, warning = FALSE, fig.cap="The diagram shows that only **43.7% of the genus taxa** are common between the two data sets, corresponding to a total of **186 matched taxa of the 436 identified**. In proportion of relative abundance this represents 99.31% of the total abundance in both dataset."}
+
+# 3.0 -  Compare 16sRNA and whole metagenome  results for common bacterial presence/absence 
+
+v1 <- sort(df_16s$rownames)
+v2 <- sort(df_shotgun$Taxa)
+
+
+common_ids <- intersect(v1, v2)
+only_in_v1 <- setdiff(v1, v2)
+only_in_v2 <- setdiff(v2, v1)
+
+df_16s_numeric <- df_16s[, sapply(df_16s, is.numeric)]  
+rownames(df_16s_numeric) <-  df_16s$rownames
+
+df_shotgun_numeric <- df_shotgun[, sapply(df_shotgun, is.numeric)]  
+rownames(df_shotgun_numeric) <-  df_shotgun$Taxa
+
+total_abundance <- sum(df_16s_numeric) + sum(df_shotgun_numeric)
+rel_abund_common <- (sum(df_16s_numeric[rownames(df_16s_numeric) %in% common_ids, ]) + 
+                       sum(df_shotgun_numeric[rownames(df_shotgun_numeric) %in% common_ids, ])) / total_abundance * 100
+
+rel_abund_only_in_v1 <- sum(df_16s_numeric[rownames(df_16s_numeric) %in% only_in_v1, ]) / total_abundance * 100
+rel_abund_only_in_v2 <- sum(df_shotgun_numeric[rownames(df_shotgun_numeric) %in% only_in_v2, ]) / total_abundance * 100
+
+venn.plot <- venn.diagram(
+  x = list("16S" = v1, "Shotgun" = v2),
+  filename = NULL,
+  output = TRUE,
+  main = "Comparing Relative Abundance between 16S and Shotgun",
+  fill = c("#E69F00", "#56B4E9"), 
+  alpha = 0.5,  
+  lty = "solid", 
+  fontsize = 4,
+  lwd = 2, 
+  col = "black",  
+  cex = 2,  
+  fontface = "bold", 
+  label.col = c("black", "black", "black"),
+  cat.cex = 1,  
+  cat.col = c("#E69F00", "#56B4E9"), 
+  cat.pos = c(-20, 20), 
+  cat.dist = c(0.05, 0.05),  
+  print.mode = c("percent", "raw"),  
+  scaled = FALSE  
+)
+
+grid.draw(venn.plot)
+grid.text(paste0("Common abundance: ", round(rel_abund_common, 2), "%"), x = 0.5, y = 0.55, gp = gpar(fontsize = 12, fontface = "bold"))
+grid.text(paste0("Shotgun abundance: ", round(rel_abund_only_in_v1, 2), "%"), x = 0.8, y = 0.2, gp = gpar(fontsize = 12, fontface = "bold"))
+grid.text(paste0("16S abundance:", round(rel_abund_only_in_v2, 2), "%"), x = 0.2, y = 0.2, gp = gpar(fontsize = 12, fontface = "bold"))
+
+```
+
+```{r eval=TRUE, warning = FALSE, fig.cap="Printing out the 10 most abundant taxa present only in one method"}
+
+excluded_in_16S <- rowSums(df_16s_numeric[rownames(df_16s_numeric) %in% only_in_v1, , drop = FALSE]) / length(df_16s_numeric)
+excluded_in_shotgun <- rowSums(df_shotgun_numeric[rownames(df_shotgun_numeric) %in% only_in_v2, , drop = FALSE]) / length(df_shotgun_numeric)
+top_10_excluded_16S <- sort(excluded_in_16S, decreasing = TRUE)[1:10]
+top_10_excluded_shotgun <- sort(excluded_in_shotgun, decreasing = TRUE)[1:10]
+
+
+
+cat("Top 10 most abundant taxa exclusive to 16S:\n")
+print(top_10_excluded_16S)
+
+cat("\nTop 10 most abundant taxa exclusive to Shotgun:\n")
+print(top_10_excluded_shotgun)
+
+```
+
+### Harmonizing the two data sets for unbaised comparaison and computing correlation
+
+The aim of this section is to harmonize the final data sets, allowing for a precise comparison between the two sequencing methods to identify similarities in microbial community composition. This step is essential for detecting any technical issues, data quality concerns, or systematic biases in the count data. The metagenomic and 16s rRNA data are converted to relative abundances and aggregated by distinct genus categories.
+
+```{r eval=TRUE, warning = FALSE, fig.cap="Heatmaps of relative abundances in the 16s and shutgun datasets."}
+
+# Task 1.3 - Harmonizing the two datasets for unbaised comparaison
+
+# Find common species names between df_16s and df_shotgun
+common_species <- intersect(df_16s$rownames, df_shotgun$Taxa)
+df_16s_subset <- df_16s[df_16s$rownames %in% common_species, ]
+df_shotgun_subset <- df_shotgun[df_shotgun$Taxa %in% common_species, ]
+rownames(df_16s_subset) <- df_16s_subset$rownames
+rownames(df_shotgun_subset) <- df_shotgun_subset$Taxa
+df_16s_subset <- df_16s_subset[order(df_16s_subset$rownames), ]
+df_shotgun_subset <- df_shotgun_subset[order(df_shotgun_subset$Taxa), ]
+
+#  Find common sample IDs between the two dataframes
+common_patients <- intersect(colnames(df_16s_subset), colnames(df_shotgun_subset))
+df_16s_subset <- df_16s_subset[, common_patients]
+df_shotgun_subset <- df_shotgun_subset[, common_patients]
+df_16s_subset <- df_16s_subset[, order(colnames(df_16s_subset))]
+df_shotgun_subset <- df_shotgun_subset[, order(colnames(df_shotgun_subset))]
+
+# Visualize the data
+df_16s_numeric <- df_16s_subset[, sapply(df_16s_subset, is.numeric)]  
+df_shotgun_numeric <- df_shotgun_subset[, sapply(df_shotgun_subset, is.numeric)] 
+dim(df_16s_numeric)
+dim(df_shotgun_numeric)
+
+pheatmap(df_16s_numeric, cluster_rows = F, cluster_cols = F,fontsize = 3)
+pheatmap(df_shotgun_numeric, cluster_rows = F, cluster_cols = F,fontsize = 3)
+```
+
+```{r}
+
+df_long <-
+  bind_rows(
+    df_16s_numeric |> 
+      rownames_to_column("taxon") |> 
+      pivot_longer(cols = -taxon, names_to = "sample_id", values_to = "relative_abundance") |> 
+      mutate(sequencing = "16S rRNA"),
+    df_shotgun_numeric |> 
+      rownames_to_column("taxon") |> 
+      pivot_longer(cols = -taxon, names_to = "sample_id", values_to = "relative_abundance") |> 
+      mutate(sequencing = "whole-genome")
+  )
+  
+
+df_long <- 
+  df_long |> 
+  group_by(taxon) |> 
+  mutate(mean_rel_ab = mean(relative_abundance)) |> 
+  ungroup() |> 
+  arrange(-mean_rel_ab) |> 
+  mutate(taxon = taxon |> fct_inorder()) |> 
+  arrange(taxon, -relative_abundance) |> 
+  mutate(sample_id = sample_id |> fct_inorder())
+
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 5
+
+df_long |> 
+  filter(as.numeric(taxon) < 30) |> 
+  ggplot(aes(x = sample_id, y = taxon |> fct_rev(), fill = relative_abundance)) +
+  geom_tile() +
+  facet_grid(sequencing ~ .) +
+  ylab("") +
+  scale_fill_gradient("Relative\nabundance", low = "white", high = "steelblue2") +
+  scale_x_discrete(breaks = NULL)
+
+```
+
+```{r}
+#| fig-height: 12
+#| fig-width: 12
+
+df_long |> 
+  filter(as.numeric(taxon) < 20) |> 
+  ggplot(aes(x = sequencing , y = relative_abundance, fill = taxon)) +
+  geom_col() +
+  facet_wrap(sample_id ~ .) +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1))
+```
+
+```{r}
+
+
+df_long |> 
+  filter(as.numeric(taxon) <= 20) |> 
+  pivot_wider(names_from = sequencing, values_from = relative_abundance) |> 
+  ggplot(aes(x = `16S rRNA` , y = `whole-genome`)) +
+  geom_abline(slope = 1, intercept = 0, col = "steelblue1") +
+  geom_point() +
+  facet_wrap(taxon ~ .) +
+  coord_fixed()
+
+
+df_long |> 
+  filter(str_detect(taxon, "Sneathia")) |> 
+  pivot_wider(names_from = sequencing, values_from = relative_abundance) |> 
+  ggplot(aes(x = `16S rRNA` , y = `whole-genome`)) +
+  geom_abline(slope = 1, intercept = 0, col = "steelblue1") +
+  geom_point() +
+  facet_wrap(taxon ~ .) +
+  coord_fixed()
+
+```
+
+### Comparaison of common presence/absence of common taxa per sample
+
+This section aims to compare the common and exclusive presence/absence of bacterial genera between 16S rRNA sequencing and shotgun metagenomic sequencing for each sample. For each sample, we calculate three categories:
+
+```         
+- Common taxa: The genera that are present in both 16S and shotgun sequencing data.
+- Exclusive to 16S: The genera that are only present in the 16S sequencing data.
+- Exclusive to shotgun: The genera that are only present in the shotgun sequencing data.
+```
+
+#### Comparison of Common and Exclusive genus per Sample (presence/absence)
+
+```{r eval=TRUE, warning = FALSE, fig.cap="A stacked bar plot is generated for each sample, where the total height of the bars represents the total number of taxa identified, and the different colors represent the proportions of common, exclusive to 16S, and exclusive to shotgun taxa. Additionally, the average values for each category are displayed at the top of the plot. We can observe that the shotgun techniques detect on average **46.4%** of presence per sample contrary to 16s who is arround **4.4%**. **19%** of species presence is common to both techniques"}
+
+
+# Comparaison of common presence/absence of common taxa per sample
+
+result_list <- list()
+
+for (sample in colnames(df_16s_numeric)) {
+  
+  genus_df_16s <- rownames(df_16s_numeric[df_16s_numeric[, sample] > 0, ])
+  genus_df_shotgun <- rownames(df_shotgun_numeric[df_shotgun_numeric[, sample] > 0, ])
+  
+  common_genus <- intersect(genus_df_16s, genus_df_shotgun)
+  
+  exclusive_genus_df_16s <- setdiff(genus_df_16s, genus_df_shotgun)
+  exclusive_genus_df_shotgun <- setdiff(genus_df_shotgun, genus_df_16s)
+  
+  result_list[[sample]] <- data.frame(
+    Sample = sample,
+    Common = length(common_genus),
+    Exclusive_df_16s = length(exclusive_genus_df_16s),
+    Exclusive_df_shotgun = length(exclusive_genus_df_shotgun)
+  )
+}
+
+result_df <- do.call(rbind, result_list)
+plot_data <- result_df %>%
+  pivot_longer(cols = c(Common, Exclusive_df_16s, Exclusive_df_shotgun), 
+               names_to = "Category", 
+               values_to = "Count")
+
+avg_common <- mean(result_df$Common)
+avg_exclusive_16s <- mean(result_df$Exclusive_df_16s)
+avg_exclusive_shotgun <- mean(result_df$Exclusive_df_shotgun)
+
+
+ggplot(plot_data, aes(x = Sample, y = Count, fill = Category)) +
+  geom_bar(stat = "identity", position = "stack") +
+  labs(title = "Comparison of Common and Exclusive genus per Sample (presence/absence)",
+       x = "Sample",
+       y = "Percentage of presences") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
+  annotate("text", 
+           label = paste0("Avg Common: ", round(avg_common, 1), "% \n",
+                          "Avg 16S Exclusive: ", round(avg_exclusive_16s, 1), "% \n",
+                          "Avg Shotgun Exclusive: ", round(avg_exclusive_shotgun, 1),"%"),
+           x = Inf, y = Inf, 
+           hjust = 1.2, vjust = 1.2, size = 3, 
+           color = "black", 
+           fontface = "bold") +
+  theme(legend.position = "top") +
+  theme(axis.text.x = element_blank())
+
+```
+
+#### Comparison of Common and Exclusive genus per Sample (Relative Abundance)
+
+```{r eval=TRUE, warning = FALSE, fig.cap="A stacked bar plot is generated for each sample, where the total height of the bars represents the total relative expression in the samples from both techniques (concidering only mapped common taxa and samples), and the different colors represent the relative expression in common, exclusive to 16S, and exclusive to shotgun abundance data. Additionally, the average values for each category are displayed at the top of the plot. We can observe that over 96.09 % of the total expression was detected in both datasets. the part of relative abundance exclusive to shotgun was 2.28 % and for 16sRNA 1.63 %"}
+
+# Comparaison of common presence/absence of common taxa per sample
+
+result_list <- list()
+
+for (sample in colnames(df_16s_numeric)) {
+  
+  genus_df_16s <- rownames(df_16s_numeric[df_16s_numeric[, sample] > 0, ])
+  genus_df_shotgun <- rownames(df_shotgun_numeric[df_shotgun_numeric[, sample] > 0, ])
+  
+  common_genus <- intersect(genus_df_16s, genus_df_shotgun)
+  exclusive_genus_df_16s <- setdiff(genus_df_16s, genus_df_shotgun)
+  exclusive_genus_df_shotgun <- setdiff(genus_df_shotgun, genus_df_16s)
+  
+  total_abundance_16s <- sum(df_16s_numeric[genus_df_16s, sample], na.rm = TRUE)
+  total_abundance_shotgun <- sum(df_shotgun_numeric[genus_df_shotgun, sample], na.rm = TRUE)
+  
+  
+  common_abundance <- sum(df_16s_numeric[common_genus, sample], na.rm = TRUE) + 
+    sum(df_shotgun_numeric[common_genus, sample], na.rm = TRUE)
+  exclusive_16s_abundance <- sum(df_16s_numeric[exclusive_genus_df_16s, sample], na.rm = TRUE)
+  exclusive_shotgun_abundance <- sum(df_shotgun_numeric[exclusive_genus_df_shotgun, sample], na.rm = TRUE)
+  
+  result_list[[sample]] <- data.frame(
+    Sample = sample,
+    Common = common_abundance / (total_abundance_16s + total_abundance_shotgun),
+    Exclusive_16S = exclusive_16s_abundance / (total_abundance_16s + total_abundance_shotgun),
+    Exclusive_Shotgun = exclusive_shotgun_abundance / (total_abundance_16s + total_abundance_shotgun),
+    Relative_16S = common_abundance / total_abundance_16s,
+    Relative_Shotgun = common_abundance /total_abundance_shotgun
+
+  )
+}
+
+result_df <- do.call(rbind, result_list)
+avg_common <- mean(result_df$Common)*100
+avg_exclusive_16s <- mean(result_df$Exclusive_16S)*100
+avg_exclusive_shotgun <- mean(result_df$Exclusive_Shotgun)*100
+
+
+plot_data <- result_df %>%
+  pivot_longer(cols = c(Common, Exclusive_16S, Exclusive_Shotgun), 
+               names_to = "Category", 
+               values_to = "Relative_Abundance")
+
+ggplot(plot_data, aes(x = Sample, y = Relative_Abundance, fill = Category)) +
+  geom_bar(stat = "identity", position = "stack") +
+  labs(title = "Comparison of Common and Exclusive Taxa per Sample (Relative Abundance)",
+       x = "Sample",
+       y = "Relative Abundance Percentage") +
+  scale_y_continuous(labels = scales::percent) +
+  theme_minimal() +
+  annotate("text", 
+           label = paste0("Avg Common: ", round(avg_common, 2), "% \n",
+                          "Avg 16S Exclusive: ", round(avg_exclusive_16s, 2), "% \n",
+                          "Avg Shotgun Exclusive: ", round(avg_exclusive_shotgun, 2),"%"),
+           x = Inf, y = Inf, 
+           hjust = 1.2, vjust = 1.2, size = 3, 
+           color = "black", 
+           fontface = "bold") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+        legend.position = "top")+
+  theme(axis.text.x = element_blank())
+
+
+# Identify the sample with 0% common abundance
+zero_common_sample <- result_df %>% 
+  filter(Common == 0) %>% 
+  pull(Sample)
+cat("Sample with 0% common abundance:", zero_common_sample, "\n")
+
+if (length(zero_common_sample) > 0) {
+  sample <- zero_common_sample[1]
+  
+  exclusive_16s_taxa <- rownames(df_16s_numeric[df_16s_numeric[, sample] > 0, ])
+  exclusive_16s_abundance <- df_16s_numeric[exclusive_16s_taxa, sample, drop = FALSE]
+  cat("\nExclusive taxa in 16S for sample", sample, ":\n")
+  print(exclusive_16s_abundance[exclusive_16s_abundance > 0, , drop = FALSE])
+
+  exclusive_shotgun_taxa <- rownames(df_shotgun_numeric[df_shotgun_numeric[, sample] > 0, ])
+  exclusive_shotgun_abundance <- df_shotgun_numeric[exclusive_shotgun_taxa, sample, drop = FALSE]
+  cat("\nExclusive taxa in Shotgun for sample", sample, ":\n")
+  print(exclusive_shotgun_abundance[exclusive_shotgun_abundance > 0, , drop = FALSE])
+}
+
+```
+
+### Computing correlation (Spearman, Pearson)
+
+Once the data sets are aligned and transformed, we compute the overall correlation between samples and between taxa using both **Pearson** and **Spearman** correlation methods.
+
+These correlations are crucial for comparing the consistency of microbial detection between the two sequencing methods and can be represented as a correlation heatmap. The **Pearson correlation diagonal** is more sensitive to linear relationships, making it ideal for detecting taxa that vary proportionally. On the other hand, the **Spearman correlation diagonal** is more robust for data sets where microbial abundance may follow non-linear trends, which are common in ecological data. By examining both correlation matrices, we can gain a more complete understanding of how well the two sequencing techniques agree in detecting and quantifying the same microbial communities.\
+\
+The following code produces 4 plots:\
+- A Pearson correlation diagonal comparing sample i in 16s with sample i in shotgun meta\
+- A Spearman correlation diagonal comparing sample i in 16s with sample i in shotgun meta\
+- A Pearson correlation diagonal comparing taxa i in 16s with taxa i in shotgun meta\
+- A Spearman correlation diagonal comparing taxa i in 16s with taxa i in shotgun meta
+
+```{r eval=TRUE, warning = FALSE,results="hide", fig.cap="Correlation diagonal between samples rows from both datasets with 16sRNA data on the y axis and metagenomic data on the x axis"}
+
+compute_cor_matrix <- function(common_features,df1, df2, feature){
+  num_common_feature <- length(common_features)
+  cor_matrix_square_pearson <- matrix(0, nrow = num_common_feature, ncol = num_common_feature)
+  cor_matrix_square_spearman <- matrix(0, nrow = num_common_feature, ncol = num_common_feature)
+  
+  cor_matrix_square_pearson[is.na(cor_matrix_square_pearson)] <- 0
+  cor_matrix_square_spearman[is.na(cor_matrix_square_spearman)] <- 0
+  
+  rownames(cor_matrix_square_pearson) <- common_features
+  colnames(cor_matrix_square_pearson) <- common_features
+  rownames(cor_matrix_square_spearman) <- common_features
+  colnames(cor_matrix_square_spearman) <- common_features
+  
+  
+  for (i in 1:num_common_feature) {
+    for (j in 1:num_common_feature) {
+      cor_matrix_square_pearson[i, j] <- cor(df1[,i], df2[,j], method = "pearson")
+    }
+  }
+  for (i in 1:num_common_feature) {
+    for (j in 1:num_common_feature) {
+      cor_matrix_square_spearman[i, j] <- cor(df1[,i], df2[,j], method = "spearman")
+    }
+  }
+  
+  cor_matrix_square_pearson[is.na(cor_matrix_square_pearson)] <- 0
+  cor_matrix_square_spearman[is.na(cor_matrix_square_spearman)] <- 0
+  cor_matrix_square_pearson[!is.finite(cor_matrix_square_pearson)] <- 0
+  cor_matrix_square_spearman[!is.finite(cor_matrix_square_spearman)] <- 0
+  
+  
+  pearson_diag <- diag(cor_matrix_square_pearson)
+  diag_data <- data.frame(Feature = common_features, Pearson_Diagonal = pearson_diag)
+  pearson_diag_plot <- ggplot(diag_data, aes(x = Feature, y = Pearson_Diagonal, fill = Pearson_Diagonal)) +
+    geom_bar(stat = "identity") +
+    scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0) +
+    labs(title = "Pearson Correlation Diagonal", x = feature) +
+    theme_minimal() +
+    theme(axis.text.x = element_blank())
+  
+  spearman_diag <- diag(cor_matrix_square_spearman)
+  diag_data <- data.frame(Feature = common_features, Spearman_Diagonal = spearman_diag)
+  spearman_diag_plot <- ggplot(diag_data, aes(x = Feature, y = Spearman_Diagonal, fill = Spearman_Diagonal)) +
+    geom_bar(stat = "identity") +
+    scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0) +
+    labs(title = "Spearman Correlation Diagonal", x = feature ) +
+    theme_minimal() +
+    theme(axis.text.x = element_blank())
+  
+
+  print(pearson_diag_plot)
+  print(spearman_diag_plot)
+  
+  return(list(pearson=pearson_diag,spearman=spearman_diag))
+}
+
+ret <- compute_cor_matrix(common_patients, df_16s_subset, df_shotgun_subset, "Samples")
+
+```
+
+```{r eval=TRUE, warning = FALSE,results="hide", fig.cap="Correlation daigonal between taxa rows from both datasets with 16sRNA data on the y axis and metagenomic data on the x axis"}
+
+compute_cor_matrix(common_species, t(df_16s_subset), t(df_shotgun_subset),"Taxa")
+```
+
+### Jaccard distance between common samples (beta diversity)
+
+```{r eval=TRUE, warning = FALSE, fig.cap="The plot above shows the Jaccard distance between corresponding samples in our 2 datasets. The closer this distance is to 1 the more the datasets intersect, meaning that same taxa are more often present in the same sample. While a low jaccard distance meaning a small intersection between the datasets, and the 2 techniques would detect a lot of different bacteria. In our data we have a good correspondance with a mean Jaccard index value of 0.73"}
+df_16s_binary <- df_16s_numeric > 0
+df_shotgun_binary <- df_shotgun_numeric > 0
+jaccard_distances <- sapply(1:ncol(df_16s_numeric), function(i) {
+  vegdist(rbind(df_16s_binary[, i], df_shotgun_binary[, i]), method = "jaccard", binary = TRUE)[1]
+})
+jaccard_df <- data.frame(SampleID = colnames(df_16s_numeric), Jaccard_Distance = jaccard_distances)
+mean_jaccard <- mean(jaccard_distances)
+ggplot(jaccard_df, aes(x = SampleID, y = Jaccard_Distance, fill = "Jaccard Distance")) +
+  geom_bar(stat = "identity", position = "dodge", width = 0.7) +
+  labs(title = "Jaccard Distance Between 16S and Shotgun Data",
+       x = "Sample",
+       y = "Jaccard Distance") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1),legend.position = "none") +
+  geom_hline(yintercept = mean_jaccard, color = "black", linetype = "dashed") +
+  annotate("text", x = 1, y = mean_jaccard + 0.02, label = paste("Mean =", round(mean_jaccard, 3)), color = "black", hjust = 0)
+
+```
+
+### Comparaison of Pearson, Spearman, Jaccard and Bray-Curtis
+
+This parts resumes the previous metrics of beta diversity in a single graph. The first line represents the (1-pearson) correlation distance between 16s and shotgun data. The next lines are the (1- spearman) distance, the Jaccard distance and finally we also computed the Bray-Curtis distance and ordered the samples according to it.
+
+```{r eval=TRUE, warning = FALSE, fig.cap="Comparaison of pearson, Spearman, Jaccard and Braycrurtis distances. Samples are aligned according to their Bray-Curtis distance"}
+
+df_16s_binary <- df_16s_numeric > 0
+df_shotgun_binary <- df_shotgun_numeric > 0
+bray_curtis_distances <- sapply(1:ncol(df_16s_numeric), function(i) {
+  vegdist(rbind(df_16s_binary[, i], df_shotgun_binary[, i]), method = "bray", binary = TRUE)[1]
+})
+bray_curtis_df <- data.frame(SampleID = 1:length(bray_curtis_distances), Bray_Curtis_Distance = bray_curtis_distances)
+
+ordered_samples <- order(bray_curtis_df$Bray_Curtis_Distance)
+
+pearson_diag <- ret$pearson
+spearman_diag <- ret$spearman
+pearson_diag <- pearson_diag[ordered_samples]
+spearman_diag <- spearman_diag[ordered_samples]
+bray_curtis_df <- bray_curtis_df[ordered_samples, ]
+jaccard_df <- jaccard_df[ordered_samples, ]
+
+# 1 - Pearson 
+pearson_diag <- 1 - pearson_diag
+pearson_plot <- ggplot(data.frame(SampleID = 1:length(pearson_diag), Pearson_Distance = pearson_diag), aes(x = SampleID, y = Pearson_Distance)) +
+  geom_bar(stat = "identity") +
+  theme_minimal() +
+  ggtitle("1 - Pearson Distance") +
+  xlab("Samples") +
+  ylab("1 - Pearson")
+
+# 1 - Spearman 
+spearman_diag <- 1 - spearman_diag 
+spearman_plot <- ggplot(data.frame(SampleID = 1:length(spearman_diag), Spearman_Distance = spearman_diag), aes(x = SampleID, y = Spearman_Distance)) +
+  geom_bar(stat = "identity") +
+  theme_minimal() +
+  ggtitle("1 - Spearman Distance") +
+  xlab("Samples") +
+  ylab("1 - Spearman")
+
+# Jaccard distance 
+jaccard_plot <- ggplot(jaccard_df, aes(x = 1:length(Jaccard_Distance), y = Jaccard_Distance)) +
+  geom_bar(stat = "identity", width = 0.7) +
+  ylim(0, 1) +  
+  theme_minimal() +
+  ggtitle("Jaccard Distance") +
+  xlab("Samples") +
+  ylab("Jaccard") +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1))
+
+# Bray-Curtis distance
+bray_curtis_plot <- ggplot(bray_curtis_df, aes(x = 1:length(Bray_Curtis_Distance), y = Bray_Curtis_Distance)) +
+  geom_bar(stat = "identity") +
+  theme_minimal() +
+  ggtitle("Bray-Curtis Distance") +
+  xlab("Samples") +
+  ylab("Bray-Curtis")
+
+combined_plot <- grid.arrange(pearson_plot, spearman_plot, jaccard_plot, bray_curtis_plot, ncol = 1)
+
+```
+
+### Plot the relative abundance for all samples
+
+In this section, we aim to visualize the relative abundance of bacterial taxa across our common samples by comparing their 16sRNA sequencing data with whole metagenome sequencing data. Each graph compares the relative abundance between the two sequencing methods, with one from the Placebo group and one from the Lactin-V group.
+
+In each plot, we display a regression lines: this line represents the correlation between the 16sRNA and whole metagenome data, highlighting how the sequencing methods align. This allows us to examine the consistency of the sequencing techniques across different treatment groups, offering insights into the potential impacts of treatment on the microbial communities.
+
+```{r eval=TRUE, warning = FALSE, message=FALSE, fig.cap="In this figure we plot the relative abundance of every sample+taxa pair from 16sRNA sequencing agains shotgun metagenomic sequencing data by separating the samples accrding to their control group. As a result we see a linear trend close to y=x but slightly shifted thowards the bottom (slope is 0.826 in placebo group and 0.902 in Lactin-V group) "}
+
+# Compare the relative abundance for all samples/Taxa pairs
+
+placebo_samples <- visit_control_mapping_df %>%
+  filter(Control == "Placebo") %>%
+  .$Sample_ID
+actin_v_samples <- visit_control_mapping_df %>%
+  filter(Control == "LACTIN-V") %>%
+  .$Sample_ID
+
+plot_scatter <- function(df1, df2, sample_ids, group_name) {
+  common_samples <- intersect(sample_ids, colnames(df1))
+  plot_data <- data.frame(
+    Sample = rep(common_samples, each = nrow(df1)),
+    Taxa = rep(rownames(df1), length(common_samples)),
+    df1_rel = unlist(df1[, common_samples]),
+    df2_rel = unlist(df2[, common_samples])
+  )
+
+  lm_fit <- lm(df2_rel ~ df1_rel, data = plot_data)
+  slope <- round(coef(lm_fit)[2], 3) 
+  
+  p <- ggplot(plot_data, aes(x = df1_rel, y = df2_rel)) +
+    geom_point(alpha = 0.5) +  
+    geom_smooth(method = "lm", se = FALSE, color = "blue") +
+    labs(
+      title = paste(group_name, "Group"),
+      x = "16sRNA Expression",
+      y = "Metagenomic Expression"
+    ) +
+    annotate("text", x = min(plot_data$df1_rel, na.rm = TRUE), 
+             y = max(plot_data$df2_rel, na.rm = TRUE), 
+             label = paste("Slope:", slope), 
+             hjust = 0, vjust = 1, size = 3.5, color = "black") +  
+    theme_minimal() +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold"),
+      legend.position = "none"
+    )
+  
+  return(p)
+}
+placebo_sample_ids <- intersect(placebo_samples, colnames(df_16s_numeric))
+actinv_sample_ids <- intersect(actin_v_samples, colnames(df_16s_numeric))
+placebo_plot <- plot_scatter(df_16s_numeric, df_shotgun_numeric, placebo_sample_ids, "Placebo")
+actinv_plot <- plot_scatter(df_16s_numeric, df_shotgun_numeric, actinv_sample_ids, "LACTIN-V")
+
+combined_plot <- wrap_plots(placebo_plot, actinv_plot, ncol = 2)
+print(combined_plot)
+
+```
+
+### Measure of alpha diversity (Richness, Shannon entropy)
+
+The following plots summarizes two main metrics used to compute the alpha or intra-sample diversity of every sample.
+
+We first build a heatmap to show the richness and Shannon entropy values for every sample then use a scatter plot to compare the metrics between both sequencing methods. We add a regression line in order to extrapolate the linear trend of our alpha diversity values.
+
+```{r eval=TRUE, warning = FALSE, fig.cap="**Top Panel** The heatmap represents the relative abundance of different bacteria (rows) across various samples (columns). The color scale ranges from grey (low abundance) to red (high abundance). **Middle Panel** The bar plot shows the richness per sample. Richness is calculated based on the presence/absence of genera, and each bar height indicates the richness for that specific sample. Higher bars represent samples with a greater number of distinct genera.**Bottom Panel** the bar plot illustrates the Shannon entropy for each sample, which is a measure of the diversity and evenness of the microbial community. Samples with higher Shannon entropy have a more even distribution of genera, meaning that the community is more balanced in terms of abundance distribution across genera."}
+
+# Task 2.6.- Measure of alpha diversity (richness, Shannon entropy)
+
+richness_df_16S <- df_16s_subset %>%
+  mutate(across(everything(), ~ . > 0)) %>% 
+  summarise(across(everything(), sum)) %>%
+  pivot_longer(cols = everything(), names_to = "SampleID", values_to = "Richness") %>%
+  mutate(Shannon = apply(df_16s_numeric, 2, function(x) diversity(x, index = "shannon")))
+
+richness_df_virgo <- df_shotgun_subset %>%
+  mutate(across(everything(), ~ . > 0)) %>%  
+  summarise(across(everything(), sum)) %>%
+  pivot_longer(cols = everything(), names_to = "SampleID", values_to = "Richness")%>%
+  mutate(Shannon = apply(df_shotgun_numeric, 2, function(x) diversity(x, index = "shannon")))
+
+long_16S <- as.data.frame(df_16s_numeric) %>%
+  rownames_to_column("Genus") %>%
+  pivot_longer(cols = -Genus, names_to = "SampleID", values_to = "rel_abs_16s")
+
+long_virgo <- df_shotgun_subset %>%
+  rownames_to_column("Genus") %>%
+  pivot_longer(cols=-Genus, names_to = "SampleID", values_to = "rel_abs_V" )
+
+heatmap_16S <- long_16S %>%
+  ggplot(aes(x = SampleID, y = Genus, fill = rel_abs_16s)) +
+  geom_tile() +
+  labs(title = "16S Relative Abundance Heatmap") +
+  scale_fill_gradient2(low = "grey", mid = "yellow", high = "red", midpoint = 0.5, 
+                       limits = c(0, 1), na.value = "gray90") +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(),
+        axis.text.y = element_text(size = 3))
+
+heatmap_virgo <- long_virgo %>%
+  ggplot(aes(x = SampleID, y = Genus, fill = rel_abs_V)) +
+  geom_tile() +
+  labs(title = "Virgo Relative Abundance Heatmap") +
+  scale_fill_gradient2(low = "grey", mid = "yellow", high = "red", midpoint = 0.5, 
+                       limits = c(0, 1), na.value = "gray90") +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(),
+        axis.text.y = element_text(size = 3))
+
+richness_plot_16S <- richness_df_16S %>%
+  ggplot(aes(x = SampleID, y = Richness, fill = Richness)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Richness per Sample", y = "Richness") +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(), 
+        axis.title.x = element_blank())  
+
+richness_plot_virgo <- richness_df_virgo %>%
+  ggplot(aes(x = SampleID, y = Richness, fill = Richness)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Richness per Sample", y = "Richness") +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(),  
+        axis.title.x = element_blank())  
+
+shannon_plot_16S <- richness_df_16S %>%
+  ggplot(aes(x = SampleID, y = Shannon, fill = Shannon)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Shannon Entropy per Sample", y = "Shannon Entropy") +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(),  
+        axis.title.x = element_blank())  
+
+shannon_plot_virgo <- richness_df_virgo %>%
+  ggplot(aes(x = SampleID, y = Shannon, fill = Shannon)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Shannon Entropy per Sample", y = "Shannon Entropy") +
+  theme_minimal() +
+  theme(axis.text.x = element_blank(), 
+        axis.title.x = element_blank()) 
+
+combined_plot_16S <- heatmap_16S / richness_plot_16S  / shannon_plot_16S + 
+  plot_layout(heights = c(3, 1, 1))
+combined_plot_virgo <- heatmap_virgo / richness_plot_virgo  / shannon_plot_virgo + 
+  plot_layout(heights = c(3, 1, 1))
+
+print(combined_plot_16S)
+print(combined_plot_virgo)
+
+```
+
+### Scatter plot for alpha diversity
+
+```{r eval=TRUE, warning = FALSE, fig.cap="Scatter plot of richness and shannon entropy in 16s versus shotgun metadata"}
+
+
+richness_df_combined <- merge(richness_df_16S, richness_df_virgo, by = "SampleID", suffixes = c("_16S", "_Shotgun"))
+
+lm_richness <- lm(Richness_Shotgun ~ Richness_16S, data = richness_df_combined)
+intercept_richness <- coef(lm_richness)[1]
+slope_richness <- coef(lm_richness)[2]
+
+richness_plot <- ggplot(richness_df_combined, aes(x = Richness_16S, y = Richness_Shotgun)) +
+  geom_point(color = "blue") +
+  geom_smooth(method = "lm", se = FALSE, color = "red", linetype = "dashed",show.legend = T) +
+  labs(title = "Richness Comparison: 16S vs Shotgun",
+       x = "Richness (16S)",
+       y = "Richness (Shotgun)") +
+  annotate("text", 
+           x = max(richness_df_combined$Richness_16S), 
+           y = min(richness_df_combined$Richness_Shotgun),
+           label = paste("Intercept:", round(intercept_richness, 2), "\nSlope:", round(slope_richness, 2)),
+           hjust = 1, vjust = 0, size = 3, color = "red") +
+  theme_minimal()
+
+lm_shannon <- lm(Shannon_Shotgun ~ Shannon_16S, data = richness_df_combined)
+intercept_shannon <- coef(lm_shannon)[1]
+slope_shannon <- coef(lm_shannon)[2]
+
+shannon_plot <- ggplot(richness_df_combined, aes(x = Shannon_16S, y = Shannon_Shotgun)) +
+  geom_point(color = "green") +
+  geom_smooth(method = "lm", se = FALSE, color = "red", linetype = "dashed") +
+  labs(title = "Shannon Entropy Comparison: 16S vs Shotgun",
+       x = "Shannon Entropy (16S)",
+       y = "Shannon Entropy (Shotgun)") +
+  annotate("text", 
+           x = min(richness_df_combined$Shannon_16S), 
+           y = max(richness_df_combined$Shannon_Shotgun),
+           label = paste("Intercept:", round(intercept_shannon, 2), "\nSlope:", round(slope_shannon, 2)),
+           hjust = 0, vjust = 1, size = 3, color = "red") +
+  theme_minimal()
+
+combined_plot <- richness_plot + shannon_plot + 
+  plot_layout(ncol = 2)  
+print(combined_plot)
+```
+
+## Conclusion
+
+The comparison of two techniques of sequencing, 16S rRNA and shotgun metagenomic, was performed to better understand the vaginal microbial communities detected in our samples and to select the best of the two techniques based specific metrics in our analysis. Some critical points have been observerd:
+
+1.  **Sample correspondance**: Approximatively 90% of our samples are common to both datasets suggesting a good matching between sample names.
+
+2.  **Ecological correspondance**: By looking at the common presence/absence in terms of taxa we detect only 43.7 % or common identified taxa but in terms of relative abundance this represents over 99% of the total detected abundance. When isolating the common samples from both techniques and removing the excusive ones, we still have an average common abundance close to 96.6%. This indicates that both techniques capture a significant part of the bacterial abundance needed to characterize bacterial communities related to vaginal health.The Shotgun metagenomic technique also detects quantities of genetic material that is not relevant to our study and that has to be filtered out (Yeast, Human DNA, viruses). This process can be resource intensive in terms of time and computatation.
+
+3.  **Alpha diversity**: Looking at the ecology and diversity of microbial communities using the richness and Shannon entropy metrics, we have a significative correspondence between our richness and entropy values. Our plotting does suggest a biais in terms of richness for the shotgun technique. This is because of the difference in sequencing depth in both techniques, resulting from the amplification process of shotgun metagenomic sequencing.
+
+4.  **Beta diversity**: When assesing the inter-sample divirsity we compared the Jaccard and Bray_curtis distances for both techniques. We also looked at the Pearson and spearman correlation beween indentical sample-taxa pairs. The main Jaccard distance of our samples was 0,73 suggesting a big intersection of detected species.The correlation analysis shows a good correspondence between bacterial abundances from both techniques in our data with all the values on the diagonal close to 1.
+
+In conclusion, both techniques have different methodologies and properties and can have biases due to technical or experimental inaccuracies. The analysis of above shows that the 16srRNA and shotgun metagenomic sequecing methods show largely similar results when looking at microbial communities in the samples but both have distinct pros and cons.
+
+**The 16S rRNA sequencing method:**
+
+-   Targeted Detection: This technique is focused specifically on bacterial communities by amplifying bacterial ribosomal RNA, excluding non-bacterial genetic material such as yeast, human DNA, or viruses.
+
+-   Cost and Efficiency: With fewer processing steps and targeted amplification, 16S rRNA sequencing is generally less resource-intensive and more cost-effective compared to shotgun metagenomics.
+
+-   Bias in Taxonomic Resolution: Due to its use of predefined bacterial primers, 16S rRNA sequencing may miss some microbial taxa or lack the taxonomic resolution to distinguish closely related species.
+
+**The Shotgun Metagenomic sequecning method:**
+
+-   Comprehensive Detection: This method captures a broad range of microbial DNA, including bacteria, fungi, viruses, and human DNA. It has the capacity to detect unexpected taxa or uncommon microorganisms, which can be usefull to detect anomalies or new factors relating to vaginal microbial communities.
+
+-   High Taxonomic Resolution: Unlike 16S rRNA sequencing, shotgun metagenomics can achieve a higher taxonomic resolution, often to the species or even strain level. This makes it particularly good for distinguishing between closely related bacterial species.
+
+Resource Intensive: This method’s breadth and depth come with higher computational and resource demands. Post-sequencing data processing is more intensive, requiring filtering out non-bacterial DNA.
+
+In summary, both methods seem to be appropriate to evaluate vaginal bacterial community structures. The **16s ribosomial RNA method is the one that I would select**, in the specific context of clinical trials, such as the current study. This is **because of it's sufficient taxonomic resolution, low resource demand, cost-efficiency targeted bacterial selection is more informative when focusing on specific bacterial species relevant to vaginal health**. The metagenomic sequencing method, while more resource-intensive, could be usefull in larger ecological studies where understanding the entire microbial ecosystem is critical. Metagenomic sequencing could provide insights into the functional potential of the microbiome, enabling a more comprehensive view of microbial interaction which may be crucial in studies for microbiome-based therapies

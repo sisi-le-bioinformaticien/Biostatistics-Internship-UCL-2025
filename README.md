@@ -24,4 +24,6 @@ GitHub
 
 Likely pipelines cover data wrangling, statistical analysis, and comparison visualizations.
 
+## Report
+
 See ´Rapport.pdf´ for full report !!
